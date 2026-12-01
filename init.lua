@@ -913,8 +913,14 @@ require('lazy').setup({
       -- for you, so that they are available from within Neovim.
       local ensure_installed = vim.tbl_keys(servers or {})
       vim.list_extend(ensure_installed, {
-        'stylua', -- Used to format Lua code
+        'tree-sitter-cli', -- Required by nvim-treesitter to compile parsers
       })
+      -- Mason unpacks the stylua release zip with `unzip` (or `7z`/`pwsh` on Windows)
+      if vim.fn.executable 'unzip' == 1 or vim.fn.executable 'stylua' == 1 or vim.fn.has 'win32' == 1 then
+        table.insert(ensure_installed, 'stylua') -- Used to format Lua code
+      else
+        vim.notify('Skipping stylua install: `unzip` not found (install it, then run :MasonToolsInstall)', vim.log.levels.WARN)
+      end
       require('mason-tool-installer').setup { ensure_installed = ensure_installed }
 
       require('mason-lspconfig').setup {
@@ -1162,11 +1168,31 @@ require('lazy').setup({
     lazy = false, -- plugin does not support lazy-loading
     build = ':TSUpdate',
     config = function()
-      -- Pre-install common parsers (async, no-op if already present)
-      require('nvim-treesitter').install({
-        'bash', 'c', 'diff', 'html', 'lua', 'luadoc',
-        'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc',
-      })
+      -- Parsers need the tree-sitter CLI. Mason installs it (see ensure_installed),
+      -- so wait for it if it is not on PATH yet.
+      local function ts_ready() return vim.fn.executable 'tree-sitter' == 1 end
+      local function install_parsers()
+        -- Pre-install common parsers (async, no-op if already present)
+        require('nvim-treesitter').install({
+          'bash', 'c', 'diff', 'html', 'lua', 'luadoc',
+          'markdown', 'markdown_inline', 'query', 'vim', 'vimdoc',
+        })
+      end
+      if ts_ready() then
+        install_parsers()
+      else
+        vim.api.nvim_create_autocmd('User', {
+          pattern = 'MasonToolsUpdateCompleted',
+          once = true,
+          callback = function()
+            if ts_ready() then
+              install_parsers()
+            else
+              vim.notify('tree-sitter CLI not found; parsers will not be compiled', vim.log.levels.WARN)
+            end
+          end,
+        })
+      end
 
       -- Enable treesitter highlighting + auto-install for every filetype.
       -- Ruby keeps vim-regex highlighting for correct indent behaviour.
@@ -1175,7 +1201,7 @@ require('lazy').setup({
           if ev.match == 'ruby' then return end
           local lang = vim.treesitter.language.get_lang(ev.match) or ev.match
           -- auto-install missing parsers silently
-          require('nvim-treesitter').install({ lang })
+          if ts_ready() then require('nvim-treesitter').install({ lang }) end
           pcall(vim.treesitter.start)
         end,
       })
